@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	runtimeDebug "runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -240,7 +241,7 @@ func (gb *GroupBase) GetProxies(touch bool) []C.Proxy {
 // inside an iOS Network Extension that alone pushes the process into jetsam.
 // Bounded fan-out barely changes wall-clock time (RTT dominates) and keeps the
 // peak footprint flat regardless of subscription size.
-const maxConcurrentURLTests = 6
+const maxConcurrentURLTests = 3
 
 func (gb *GroupBase) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (map[string]uint16, error) {
 	var wg sync.WaitGroup
@@ -278,6 +279,11 @@ func (gb *GroupBase) URLTest(ctx context.Context, url string, expectedStatus uti
 		}()
 	}
 	wg.Wait()
+
+	// A 120-node delay burst leaves a lot of short-lived garbage behind (TLS
+	// handshake state, padding strings, HTTP/2 framing). Returning it here
+	// keeps the next burst from stacking on top of it inside the NE's budget.
+	runtimeDebug.FreeOSMemory()
 
 	if len(mp) == 0 {
 		return mp, fmt.Errorf("get delay: all proxies timeout")
