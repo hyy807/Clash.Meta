@@ -482,11 +482,14 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
 			close(gotConn)
 			return
 		}
-		log.Debugln("[x365dbg] %s %s -> %s srv=%s ct=%s", req.Method, req.URL.String(), resp.Status, resp.Header.Get("Server"), resp.Header.Get("Content-Type"))
-		log.Debugln("[x365dbg] reqh=%v", req.Header)
+		// Compact summary only: the full URL carries the x_padding query and the
+		// header map can hold kilobytes per request. Logging either one on every
+		// delay probe (121 nodes in parallel) allocates megabytes and is what
+		// pushed the Network Extension into jetsam.
+		log.Debugln("[x365dbg] %s %s%s -> %s ct=%s hdrs=%d", req.Method, req.URL.Host, req.URL.Path, resp.Status, resp.Header.Get("Content-Type"), len(req.Header))
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
-			log.Debugln("[x365dbg] body=%q headers=%v", string(body), resp.Header)
+			log.Debugln("[x365dbg] body=%.120q", string(body))
 			_ = resp.Body.Close()
 			wrc.CloseWithError(fmt.Errorf("xhttp stream-one bad status: %s", resp.Status))
 			return
@@ -614,7 +617,7 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
 			close(gotConn)
 			return
 		}
-		log.Debugln("[x365dbg] DL %s %s -> %s", downloadReq.Method, downloadReq.URL.String(), resp.Status)
+		log.Debugln("[x365dbg] DL %s %s%s -> %s", downloadReq.Method, downloadReq.URL.Host, downloadReq.URL.Path, resp.Status)
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
 			wrc.CloseWithError(fmt.Errorf("xhttp stream-up download bad status: %s", resp.Status))

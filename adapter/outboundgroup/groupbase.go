@@ -234,23 +234,47 @@ func (gb *GroupBase) GetProxies(touch bool) []C.Proxy {
 	return proxies
 }
 
+// maxConcurrentURLTests bounds how many probes a group delay test runs at
+// once. Unbounded fan-out is what a 120-node subscription turns into 120
+// simultaneous xhttp/reality handshakes, each holding TLS buffers and padding;
+// inside an iOS Network Extension that alone pushes the process into jetsam.
+// Bounded fan-out barely changes wall-clock time (RTT dominates) and keeps the
+// peak footprint flat regardless of subscription size.
+const maxConcurrentURLTests = 6
+
 func (gb *GroupBase) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (map[string]uint16, error) {
 	var wg sync.WaitGroup
 	var lock sync.Mutex
 	mp := map[string]uint16{}
 	proxies := gb.GetProxies(false)
+	limit := maxConcurrentURLTests
+	if limit < 1 {
+		limit = 1
+	}
+	sem := make(chan struct{}, limit)
+	stop := false
 	for _, proxy := range proxies {
+		if stop {
+			break
+		}
 		proxy := proxy
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			// Deadline hit while waiting for a slot: stop fanning out.
+			stop = true
+			continue
+		}
 		wg.Add(1)
 		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
 			delay, err := proxy.URLTest(ctx, url, expectedStatus)
 			if err == nil {
 				lock.Lock()
 				mp[proxy.Name()] = delay
 				lock.Unlock()
 			}
-
-			wg.Done()
 		}()
 	}
 	wg.Wait()
