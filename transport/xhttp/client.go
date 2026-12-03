@@ -29,9 +29,18 @@ import (
 	"github.com/metacubex/tls"
 )
 
-// ConnIdleTimeout defines the maximum time an idle TCP session can survive in the tunnel,
-// so it should be consistent across HTTP versions and with other transports.
-const ConnIdleTimeout = 300 * time.Second
+// ConnIdleTimeout defines the maximum time an idle TCP session can survive in
+// the tunnel, so it should be consistent across HTTP versions and with other
+// transports.
+//
+// Kept short on purpose: a health-check sweep opens one stream per node, and at
+// 300s each of a 120-node subscription held a TLS + HTTP/2 connection with its
+// read/write buffers alive for five minutes. Those are live objects, not
+// garbage, so no GC tuning can reclaim them — on iOS the Network Extension hit
+// its footprint budget every time a sweep ran. 45s still covers interactive
+// browsing (the connection you just used stays warm) while letting a sweep's
+// leftovers die before the next one starts.
+const ConnIdleTimeout = 45 * time.Second
 
 // QuicgoH3KeepAlivePeriod consistent with quic-go
 const QuicgoH3KeepAlivePeriod = 10 * time.Second
