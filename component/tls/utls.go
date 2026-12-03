@@ -279,6 +279,40 @@ func BuildWebsocketHandshakeState(c *UConn) error {
 	return nil
 }
 
+// ApplyStrippedPreset installs the fingerprint's ClientHello *before* any
+// handshake state is built, with the post-quantum curve removed.
+//
+// The old path built the full handshake state, mutated the extensions, then
+// rebuilt it — three ClientHello builds per connection, each generating an
+// X25519MLKEM768 key pair (tens of KB) that was thrown away immediately after.
+// A 120-node delay sweep therefore allocated tens of MB of short-lived garbage,
+// and on iOS the Network Extension's footprint never came back down.
+//
+// Returns false when the fingerprint cannot be materialised up front (random
+// fingerprints), so the caller can fall back to the old two-pass path.
+func ApplyStrippedPreset(c *UConn, fingerprint UClientHelloID) bool {
+	spec, err := utls.UTLSIdToSpec(fingerprint)
+	if err != nil {
+		return false
+	}
+	for _, extension := range spec.Extensions {
+		if ce, ok := extension.(*utls.SupportedCurvesExtension); ok {
+			ce.Curves = slices.DeleteFunc(ce.Curves, func(curveID utls.CurveID) bool {
+				return curveID == utls.X25519MLKEM768
+			})
+		}
+		if ks, ok := extension.(*utls.KeyShareExtension); ok {
+			ks.KeyShares = slices.DeleteFunc(ks.KeyShares, func(share utls.KeyShare) bool {
+				return share.Group == utls.X25519MLKEM768
+			})
+		}
+	}
+	if err := c.ApplyPreset(&spec); err != nil {
+		return false
+	}
+	return true
+}
+
 func BuildRemovedX25519MLKEM768HandshakeState(c *UConn) error {
 	// Build the handshake state. This will apply every variable of the TLS of the
 	// fingerprint in the UConn

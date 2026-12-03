@@ -212,16 +212,8 @@ func (c *Config) GetNormalizedScMaxBufferedPosts() (Range, error) {
 	return r, nil
 }
 
-// defaultScMaxEachPostBytes caps how many bytes one upload POST may buffer.
-// The upstream default of 1MB means every live x365/xhttp stream pins ~1MB of
-// upload buffer: 15 concurrent delay probes measured 24MB of live heap inside
-// the iOS NE, which is what kept pushing it into jetsam. 128KB is still eight
-// POSTs per megabyte (negligible overhead on a phone) but 8x lighter per
-// connection.
-const defaultScMaxEachPostBytes = "131072"
-
 func (c *Config) GetNormalizedScMaxEachPostBytes() (Range, error) {
-	r, err := ParseRange(c.ScMaxEachPostBytes, defaultScMaxEachPostBytes)
+	r, err := ParseRange(c.ScMaxEachPostBytes, "1000000")
 	if err != nil {
 		return Range{}, fmt.Errorf("invalid sc-max-each-post-bytes: %w", err)
 	}

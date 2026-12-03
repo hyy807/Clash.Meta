@@ -50,14 +50,19 @@ func GetRealityConn(ctx context.Context, conn net.Conn, fingerprint UClientHello
 
 		uConn := utls.UClient(conn, uConfig, fingerprint)
 		verifier.UConn = uConn
-		err := uConn.BuildHandshakeState()
-		if err != nil {
+
+		// Strip the post-quantum curve from the preset first: building the state
+		// and then rebuilding it without MLKEM allocated a throwaway key pair
+		// (and two extra ClientHello marshals) on every single connection.
+		stripped := false
+		if !realityConfig.SupportX25519MLKEM768 {
+			stripped = ApplyStrippedPreset(uConn, fingerprint)
+		}
+		if err := uConn.BuildHandshakeState(); err != nil {
 			return nil, err
 		}
-
-		if !realityConfig.SupportX25519MLKEM768 { // for X25519MLKEM768 does not work properly with the old reality server
-			err = BuildRemovedX25519MLKEM768HandshakeState(uConn)
-			if err != nil {
+		if !realityConfig.SupportX25519MLKEM768 && !stripped { // old reality servers cannot do X25519MLKEM768
+			if err := BuildRemovedX25519MLKEM768HandshakeState(uConn); err != nil {
 				return nil, err
 			}
 		}

@@ -29,18 +29,9 @@ import (
 	"github.com/metacubex/tls"
 )
 
-// ConnIdleTimeout defines the maximum time an idle TCP session can survive in
-// the tunnel, so it should be consistent across HTTP versions and with other
-// transports.
-//
-// Kept short on purpose: a health-check sweep opens one stream per node, and at
-// 300s each of a 120-node subscription held a TLS + HTTP/2 connection with its
-// read/write buffers alive for five minutes. Those are live objects, not
-// garbage, so no GC tuning can reclaim them — on iOS the Network Extension hit
-// its footprint budget every time a sweep ran. 45s still covers interactive
-// browsing (the connection you just used stays warm) while letting a sweep's
-// leftovers die before the next one starts.
-const ConnIdleTimeout = 45 * time.Second
+// ConnIdleTimeout defines the maximum time an idle TCP session can survive in the tunnel,
+// so it should be consistent across HTTP versions and with other transports.
+const ConnIdleTimeout = 300 * time.Second
 
 // QuicgoH3KeepAlivePeriod consistent with quic-go
 const QuicgoH3KeepAlivePeriod = 10 * time.Second
@@ -491,10 +482,9 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
 			close(gotConn)
 			return
 		}
-		// Compact summary only: the full URL carries the x_padding query and the
-		// header map can hold kilobytes per request. Logging either one on every
-		// delay probe (121 nodes in parallel) allocates megabytes and is what
-		// pushed the Network Extension into jetsam.
+		// Summary only: the URL carries the x_padding query and the header map
+		// holds kilobytes per request. Logging either one on every probe
+		// allocates megabytes for nothing.
 		log.Debugln("[x365dbg] %s %s%s -> %s ct=%s hdrs=%d", req.Method, req.URL.Host, req.URL.Path, resp.Status, resp.Header.Get("Content-Type"), len(req.Header))
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
