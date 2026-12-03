@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -46,7 +47,8 @@ type Vless struct {
 	// for gun mux
 	gunClient *gun.Client
 	// for xhttp
-	xhttpClient *xhttp.Client
+	xhttpClient  *xhttp.Client
+	xhttpRelease func() // 内容相同的节点共用 transport，这里是引用计数的释放函数
 
 	echConfig       *ech.Config
 	shadowTLSConfig *shadowtls.Config
@@ -419,6 +421,10 @@ func (v *Vless) ProxyInfo() C.ProxyInfo {
 // Close implements C.ProxyAdapter
 func (v *Vless) Close() error {
 	var errs []error
+	if v.xhttpRelease != nil {
+		v.xhttpRelease()
+		v.xhttpRelease = nil
+	}
 	if v.gunClient != nil {
 		if err := v.gunClient.Close(); err != nil {
 			errs = append(errs, err)
@@ -912,11 +918,48 @@ func NewVless(option VlessOption) (*Vless, error) {
 			}
 		}
 
-		v.xhttpClient, err = xhttp.NewClient(cfg, makeTransport, makeDownloadTransport, v.realityConfig != nil)
+		uploadMaker := makeTransport
+		if key, ok := v.shareableXHTTPTransportKey(); ok {
+			shared, release := acquireXHTTPTransport(key, makeTransport)
+			v.xhttpRelease = release
+			uploadMaker = func() http.RoundTripper { return shared }
+		}
+		v.xhttpClient, err = xhttp.NewClient(cfg, uploadMaker, makeDownloadTransport, v.realityConfig != nil)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	return v, nil
+}
+
+// shareableXHTTPTransportKey reports the cache key for this node's xhttp
+// transport, or false when sharing would be unsafe.
+//
+// Sharing is only correct for nodes that are identical in every dial-level
+// parameter: interface binding, routing mark, dialer-proxy, TFO/MPTCP and ECH
+// all change how (or through what) the connection is made, so any of them
+// disables sharing.
+func (v *Vless) shareableXHTTPTransportKey() (xhttpTransportKey, bool) {
+	if v.option.Interface != "" || v.option.RoutingMark != 0 || v.option.DialerProxy != "" ||
+		v.option.DialerForAPI != nil || v.echConfig != nil {
+		return xhttpTransportKey{}, false
+	}
+	key := xhttpTransportKey{
+		addr:       v.addr,
+		serverName: v.option.ServerName,
+		clientFP:   v.option.ClientFingerprint,
+		fp:         v.option.Fingerprint,
+		mode:       v.option.XHTTPOpts.Mode,
+		tls:        v.option.TLS,
+		skipVerify: v.option.SkipCertVerify,
+		nameVerify: v.option.NameCertVerify,
+		tfo:        v.option.TFO,
+		mptcp:      v.option.MPTCP,
+	}
+	if v.realityConfig != nil && v.realityConfig.PublicKey != nil {
+		key.realityPubKey = hex.EncodeToString(v.realityConfig.PublicKey.Bytes())
+		key.realityShort = hex.EncodeToString(v.realityConfig.ShortID[:])
+	}
+	return key, true
 }
