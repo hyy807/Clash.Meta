@@ -25,14 +25,14 @@ type Oppa struct {
 
 type OppaOption struct {
 	BasicOption
-	Name           string   `proxy:"name"`
-	Server         string   `proxy:"server"`
-	Port           int      `proxy:"port"`
-	Password       string   `proxy:"password"`
-	SNI            string   `proxy:"sni,omitempty"`
-	SkipCertVerify bool     `proxy:"skip-cert-verify,omitempty"`
-	ALPN           []string `proxy:"alpn,omitempty"`
-	UDP            bool     `proxy:"udp,omitempty"`
+	Name       string   `proxy:"name"`
+	Server     string   `proxy:"server"`
+	Port       int      `proxy:"port"`
+	Password   string   `proxy:"password"`
+	SNI        string   `proxy:"sni,omitempty"`
+	VerifyCert bool     `proxy:"verify-cert,omitempty"`
+	ALPN       []string `proxy:"alpn,omitempty"`
+	UDP        bool     `proxy:"udp,omitempty"`
 }
 
 func NewOppa(option OppaOption) (*Oppa, error) {
@@ -69,7 +69,7 @@ func NewOppa(option OppaOption) (*Oppa, error) {
 	if len(option.ALPN) > 0 {
 		tlsConfig.NextProtos = option.ALPN
 	}
-	if !option.SkipCertVerify {
+	if option.VerifyCert {
 		if tlsConfig.ServerName == "" {
 			tlsConfig.ServerName = option.Server
 		}

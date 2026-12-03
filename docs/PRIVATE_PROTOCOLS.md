@@ -29,8 +29,8 @@
   port: 443
   password: "32 字节，正好 32，不 hash 不 hex"   # 长度不对直接报错
   udp: true               # 独立 UDP-over-TLS 通道
-  # 兼容模式默认不发送 SNI/ALPN 且不校验证书；
-  # 填 sni 后才发 SNI，skip-cert-verify: false 才做证书校验。
+  # 兼容模式默认不发送 SNI/ALPN 且不校验证书（厂商默认行为）；
+  # 填 sni 才发 SNI，再加 verify-cert: true 才做证书链校验。
 
 # LightXtreme 私有 AnyTLS
 - name: lx01
