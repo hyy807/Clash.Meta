@@ -147,6 +147,9 @@ func (hc *HealthCheck) check() {
 	})
 }
 
+// healthCheckConcurrency caps how many members a provider probes at once.
+const healthCheckConcurrency = 3
+
 func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extraOption) {
 	url = strings.TrimSpace(url)
 	if len(url) == 0 {
@@ -168,6 +171,10 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 		}
 	}
 
+	// Bound the fan-out. A 120-node subscription used to start one TLS/xhttp
+	// handshake per member at every health-check tick; in an iOS Network
+	// Extension that burst is by itself enough to hit the jetsam budget.
+	sem := make(chan struct{}, healthCheckConcurrency)
 	for _, proxy := range hc.proxies {
 		// skip proxies that do not require health check
 		if filterReg != nil {
@@ -177,7 +184,13 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 		}
 
 		p := proxy
+		select {
+		case sem <- struct{}{}:
+		case <-hc.ctx.Done():
+			return
+		}
 		b.Go(func() error {
+			defer func() { <-sem }()
 			ctx, cancel := context.WithTimeout(hc.ctx, hc.timeout)
 			defer cancel()
 			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
