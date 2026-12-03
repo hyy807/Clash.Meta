@@ -27,6 +27,10 @@ type ClientConfig struct {
 	Server                   M.Socksaddr
 	Dialer                   N.Dialer
 	TLSConfig                *vmess.TLSConfig
+	// RawConn skips the TLS handshake: the connection handed over by the dialer
+	// is already a stream inside a carrier that terminated TLS itself (the
+	// vendor's AnyTLS-over-XHTTP nodes).
+	RawConn bool
 }
 
 type Client struct {
@@ -34,6 +38,7 @@ type Client struct {
 	tlsConfig      *vmess.TLSConfig
 	dialer         N.Dialer
 	server         M.Socksaddr
+	rawConn        bool
 	sessionClient  *session.Client
 	padding        atomic.Pointer[padding.PaddingFactory]
 }
@@ -43,6 +48,7 @@ func NewClient(ctx context.Context, config ClientConfig) *Client {
 	c := &Client{
 		passwordSha256: pw[:],
 		tlsConfig:      config.TLSConfig,
+		rawConn:        config.RawConn,
 		dialer:         config.Dialer,
 		server:         config.Server,
 	}
@@ -84,18 +90,22 @@ func (c *Client) createOutboundTLSConnection(ctx context.Context) (net.Conn, err
 		b.WriteZeroN(paddingLen)
 	}
 
-	tlsConn, err := vmess.StreamTLSConn(ctx, conn, c.tlsConfig)
-	if err != nil {
-		conn.Close()
-		return nil, err
+	target := net.Conn(conn)
+	if !c.rawConn {
+		tlsConn, err := vmess.StreamTLSConn(ctx, conn, c.tlsConfig)
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		target = tlsConn
 	}
 
-	_, err = b.WriteTo(tlsConn)
+	_, err = b.WriteTo(target)
 	if err != nil {
-		tlsConn.Close()
+		target.Close()
 		return nil, err
 	}
-	return tlsConn, nil
+	return target, nil
 }
 
 func (h *Client) Close() error {

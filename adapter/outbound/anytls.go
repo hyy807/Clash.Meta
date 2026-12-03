@@ -43,30 +43,31 @@ type AnyTLS struct {
 
 type AnyTLSOption struct {
 	BasicOption
-	Name                     string           `proxy:"name"`
-	Server                   string           `proxy:"server"`
-	Port                     int              `proxy:"port"`
-	Password                 string           `proxy:"password"`
-	PrivateAuth              bool             `proxy:"private-auth,omitempty"`
-	PlatformMarker           uint8            `proxy:"platform-marker,omitempty"`
-	ALPN                     []string         `proxy:"alpn,omitempty"`
-	SNI                      string           `proxy:"sni,omitempty"`
-	ECHOpts                  ECHOptions       `proxy:"ech-opts,omitempty"`
-	ShadowTLSOpts            ShadowTLSOptions `proxy:"shadow-tls-opts,omitempty"`
-	RestlsOpts               RestlsOptions    `proxy:"restls-opts,omitempty"`
-	JLSOpts                  JLSOptions       `proxy:"jls-opts,omitempty"`
-	ClientFingerprint        string           `proxy:"client-fingerprint,omitempty"`
-	SkipCertVerify           bool             `proxy:"skip-cert-verify,omitempty"`
-	NameCertVerify           string           `proxy:"name-cert-verify,omitempty"`
-	Fingerprint              string           `proxy:"fingerprint,omitempty"`
-	Certificate              string           `proxy:"certificate,omitempty"`
-	PrivateKey               string           `proxy:"private-key,omitempty"`
-	UDP                      bool             `proxy:"udp,omitempty"`
-	ClientMetadata           string           `proxy:"client-metadata,omitempty"`
-	IdleSessionCheckInterval int              `proxy:"idle-session-check-interval,omitempty"`
-	IdleSessionTimeout       int              `proxy:"idle-session-timeout,omitempty"`
-	MinIdleSession           int              `proxy:"min-idle-session,omitempty"`
-	DisableReuse             bool             `proxy:"disable-reuse,omitempty"`
+	Name                     string                 `proxy:"name"`
+	Server                   string                 `proxy:"server"`
+	Port                     int                    `proxy:"port"`
+	Password                 string                 `proxy:"password"`
+	PrivateAuth              bool                   `proxy:"private-auth,omitempty"`
+	PlatformMarker           uint8                  `proxy:"platform-marker,omitempty"`
+	Transport                *AnyTLSTransportOption `proxy:"transport,omitempty"`
+	ALPN                     []string               `proxy:"alpn,omitempty"`
+	SNI                      string                 `proxy:"sni,omitempty"`
+	ECHOpts                  ECHOptions             `proxy:"ech-opts,omitempty"`
+	ShadowTLSOpts            ShadowTLSOptions       `proxy:"shadow-tls-opts,omitempty"`
+	RestlsOpts               RestlsOptions          `proxy:"restls-opts,omitempty"`
+	JLSOpts                  JLSOptions             `proxy:"jls-opts,omitempty"`
+	ClientFingerprint        string                 `proxy:"client-fingerprint,omitempty"`
+	SkipCertVerify           bool                   `proxy:"skip-cert-verify,omitempty"`
+	NameCertVerify           string                 `proxy:"name-cert-verify,omitempty"`
+	Fingerprint              string                 `proxy:"fingerprint,omitempty"`
+	Certificate              string                 `proxy:"certificate,omitempty"`
+	PrivateKey               string                 `proxy:"private-key,omitempty"`
+	UDP                      bool                   `proxy:"udp,omitempty"`
+	ClientMetadata           string                 `proxy:"client-metadata,omitempty"`
+	IdleSessionCheckInterval int                    `proxy:"idle-session-check-interval,omitempty"`
+	IdleSessionTimeout       int                    `proxy:"idle-session-timeout,omitempty"`
+	MinIdleSession           int                    `proxy:"min-idle-session,omitempty"`
+	DisableReuse             bool                   `proxy:"disable-reuse,omitempty"`
 }
 
 func (t *AnyTLS) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
@@ -129,11 +130,6 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
 	}
 	outbound.dialer = option.NewDialer(outbound.DialOptions())
 	singDialer := proxydialer.NewSingDialer(outbound.dialer)
-	if option.PrivateAuth {
-		// LightXtreme: the first 32 plaintext bytes are replaced by the private
-		// AUTH block; everything after that is stock AnyTLS framing.
-		singDialer = &privateAuthDialer{Dialer: singDialer, auth: lightxtreme.Auth(option.Password, option.PlatformMarker)}
-	}
 
 	tOption := anytls.ClientConfig{
 		Password:                 option.Password,
@@ -192,6 +188,23 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
 		tlsConfig.Host = option.Server
 	}
 	tOption.TLSConfig = tlsConfig
+
+	if option.Transport != nil {
+		// Vendor carrier nodes put AnyTLS frames inside an XHTTP stream; the
+		// carrier terminates TLS, so AnyTLS must not handshake again.
+		carrier, carrierErr := newXHTTPCarrier(outbound.dialer, addr, tlsConfig, option.Transport)
+		if carrierErr != nil {
+			return nil, carrierErr
+		}
+		tOption.Dialer = &carrierDialer{client: carrier}
+		tOption.RawConn = true
+	}
+	if option.PrivateAuth {
+		// LightXtreme: the first 32 plaintext bytes are replaced by the private
+		// AUTH block; everything after that is stock AnyTLS framing. Wrapping
+		// last keeps the replacement inside the carrier stream when one is used.
+		tOption.Dialer = &privateAuthDialer{Dialer: tOption.Dialer, auth: lightxtreme.Auth(option.Password, option.PlatformMarker)}
+	}
 
 	client := anytls.NewClient(context.TODO(), tOption)
 	outbound.client = client
