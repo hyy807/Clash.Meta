@@ -148,7 +148,7 @@ func (hc *HealthCheck) check() {
 }
 
 // healthCheckConcurrency caps how many members a provider probes at once.
-const healthCheckConcurrency = 3
+const healthCheckConcurrency = 2
 
 func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extraOption) {
 	url = strings.TrimSpace(url)
