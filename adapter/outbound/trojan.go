@@ -2,6 +2,8 @@ package outbound
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -44,10 +46,13 @@ type Trojan struct {
 
 type TrojanOption struct {
 	BasicOption
-	Name              string           `proxy:"name"`
-	Server            string           `proxy:"server"`
-	Port              int              `proxy:"port"`
-	Password          string           `proxy:"password"`
+	Name     string `proxy:"name"`
+	Server   string `proxy:"server"`
+	Port     int    `proxy:"port"`
+	Password string `proxy:"password"`
+	// Mpw enables the FastUP variant: the effective password is
+	// lower_hex(MD5(UTF8(password + mpw))), fed to standard Trojan as usual.
+	Mpw               string           `proxy:"mpw,omitempty"`
 	ALPN              []string         `proxy:"alpn,omitempty"`
 	SNI               string           `proxy:"sni,omitempty"`
 	SkipCertVerify    bool             `proxy:"skip-cert-verify,omitempty"`
@@ -280,6 +285,17 @@ func (t *Trojan) Close() error {
 	return errors.Join(errs...)
 }
 
+// DeriveTrojanPassword returns the effective Trojan password. With an empty mpw
+// the password is used verbatim; otherwise each side must derive the same value
+// or the SHA224 authentication of the standard Trojan handshake will not match.
+func DeriveTrojanPassword(password, mpw string) string {
+	if mpw == "" {
+		return password
+	}
+	digest := md5.Sum([]byte(password + mpw))
+	return hex.EncodeToString(digest[:])
+}
+
 func NewTrojan(option TrojanOption) (*Trojan, error) {
 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
 
@@ -301,7 +317,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
 			Prefer:       option.IPVersion,
 		}),
 		option:      &option,
-		hexPassword: trojan.Key(option.Password),
+		hexPassword: trojan.Key(DeriveTrojanPassword(option.Password, option.Mpw)),
 	}
 	t.dialer = option.NewDialer(t.DialOptions())
 

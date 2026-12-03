@@ -12,11 +12,28 @@ import (
 	"github.com/metacubex/mihomo/component/proxydialer"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/transport/anytls"
+	"github.com/metacubex/mihomo/transport/lightxtreme"
 	"github.com/metacubex/mihomo/transport/vmess"
 
 	M "github.com/metacubex/sing/common/metadata"
+	SN "github.com/metacubex/sing/common/network"
 	"github.com/metacubex/sing/common/uot"
 )
+
+// privateAuthDialer wraps the sing dialer so every fresh connection gets the
+// LightXtreme AUTH block written in place of the first 32 bytes.
+type privateAuthDialer struct {
+	SN.Dialer
+	auth [32]byte
+}
+
+func (d *privateAuthDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	c, err := d.Dialer.DialContext(ctx, network, destination)
+	if err != nil {
+		return nil, err
+	}
+	return lightxtreme.WrapAuth(c, d.auth), nil
+}
 
 type AnyTLS struct {
 	*Base
@@ -30,6 +47,8 @@ type AnyTLSOption struct {
 	Server                   string           `proxy:"server"`
 	Port                     int              `proxy:"port"`
 	Password                 string           `proxy:"password"`
+	PrivateAuth              bool             `proxy:"private-auth,omitempty"`
+	PlatformMarker           uint8            `proxy:"platform-marker,omitempty"`
 	ALPN                     []string         `proxy:"alpn,omitempty"`
 	SNI                      string           `proxy:"sni,omitempty"`
 	ECHOpts                  ECHOptions       `proxy:"ech-opts,omitempty"`
@@ -110,6 +129,11 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
 	}
 	outbound.dialer = option.NewDialer(outbound.DialOptions())
 	singDialer := proxydialer.NewSingDialer(outbound.dialer)
+	if option.PrivateAuth {
+		// LightXtreme: the first 32 plaintext bytes are replaced by the private
+		// AUTH block; everything after that is stock AnyTLS framing.
+		singDialer = &privateAuthDialer{Dialer: singDialer, auth: lightxtreme.Auth(option.Password, option.PlatformMarker)}
+	}
 
 	tOption := anytls.ClientConfig{
 		Password:                 option.Password,
