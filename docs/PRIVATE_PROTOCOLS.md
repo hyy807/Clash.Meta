@@ -73,3 +73,24 @@ go test ./transport/lightxtreme/ ./transport/onesocks/ ./transport/oppa/ ./trans
 ```
 
 覆盖：Auth 时间戳向量、MD5 链与 H、首块字节布局（含 IV offset）、跨 Write 的 CTR 连续、假服务端双向握手、Oppa 请求/帧编解码与超长拒绝、配置解析建出适配器、坏配置报错。
+
+## 实测记录（真实节点）
+
+### FastUP Trojan MPW — 通过
+
+节点：`bgp.secure-dedicated-line.com:45788`，`password: 70c8…eb9e`，`mpw: nya20241209`，`sni: www.iqiyi.com`，`smux: {enabled: true, protocol: h2mux}`。
+
+| 配置 | 结果 |
+|---|---|
+| mpw + smux h2mux | **204**，出口 `157.20.135.8` |
+| 去掉 mpw，其余不变 | 失败（握手后无响应） |
+| mpw 但去掉 smux | 失败 |
+
+结论：`lower_hex(MD5(password+mpw))` 派生是服务端强制的，实现正确；另外这些节点**必须**走 `smux: h2mux`，只配 trojan+mpw 不够。
+
+### 闪连（anytls 私有认证）— 解析通过，链路未通
+
+- 订阅 165 个 anytls 全部解析成功，`private_auth` / `platform_marker` 下划线字段正确映射。
+- 159 个节点靠 `dialer-proxy → detour`，detour 的两个入口：D3 的域名被厂商 DNS 黑洞（`tx01.swdzzl.com → 127.0.0.2`，公网即如此），C1 是 **anytls + transport: xhttp(stream-up, obfs_key, download)**。
+- 载体层已打通到 HTTP：`POST https://ap.aiuv.online/rpcv2/ -> 200 OK text/event-stream`，下载通道 `GET https://apac.aiuv.online/rpcv2/<hex> -> 200 OK`。
+- AnyTLS 会话层未通（`io: read/write on closed pipe`），且**关掉私有认证的标准 AnyTLS 同样失败** —— 卡点是载体内的 AnyTLS 帧序/参数，不是 LightXtreme 认证。
