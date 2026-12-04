@@ -55,6 +55,8 @@ const (
 	ZeroTier
 	EasyTier
 	GostRelay
+	OneSocks
+	Heysocks
 )
 
 const (
@@ -224,6 +226,10 @@ func (at AdapterType) String() string {
 		return "Mieru"
 	case AnyTLS:
 		return "AnyTLS"
+	case OneSocks:
+		return "OneSocks"
+	case Heysocks:
+		return "Heysocks"
 	case Sudoku:
 		return "Sudoku"
 	case Masque:
