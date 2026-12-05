@@ -2,8 +2,6 @@ package vless
 
 import (
 	"encoding/binary"
-	"os"
-	"strconv"
 	"errors"
 	"fmt"
 	"io"
