@@ -48,7 +48,9 @@ type AnyTLSOption struct {
 	Port                     int                    `proxy:"port"`
 	Password                 string                 `proxy:"password"`
 	PrivateAuth              bool                   `proxy:"private-auth,omitempty"`
+	PrivateAuthVendor        bool                   `proxy:"private_auth,omitempty"`
 	PlatformMarker           uint8                  `proxy:"platform-marker,omitempty"`
+	PlatformMarkerVendor     uint8                  `proxy:"platform_marker,omitempty"`
 	Transport                *AnyTLSTransportOption `proxy:"transport,omitempty"`
 	ALPN                     []string               `proxy:"alpn,omitempty"`
 	SNI                      string                 `proxy:"sni,omitempty"`
@@ -199,11 +201,16 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
 		tOption.Dialer = &carrierDialer{client: carrier}
 		tOption.RawConn = true
 	}
-	if option.PrivateAuth {
+	privateAuth := option.PrivateAuth || option.PrivateAuthVendor
+	platformMarker := option.PlatformMarker
+	if platformMarker == 0 {
+		platformMarker = option.PlatformMarkerVendor
+	}
+	if privateAuth {
 		// LightXtreme: the first 32 plaintext bytes are replaced by the private
 		// AUTH block; everything after that is stock AnyTLS framing. Wrapping
 		// last keeps the replacement inside the carrier stream when one is used.
-		tOption.Dialer = &privateAuthDialer{Dialer: tOption.Dialer, auth: lightxtreme.Auth(option.Password, option.PlatformMarker)}
+		tOption.Dialer = &privateAuthDialer{Dialer: tOption.Dialer, auth: lightxtreme.Auth(option.Password, platformMarker)}
 	}
 
 	client := anytls.NewClient(context.TODO(), tOption)
