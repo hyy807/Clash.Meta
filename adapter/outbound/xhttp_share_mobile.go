@@ -1,3 +1,5 @@
+//go:build ios || android
+
 package outbound
 
 import (
@@ -8,27 +10,17 @@ import (
 )
 
 // xhttpTransportKey identifies proxies that can safely share one HTTP
-// transport. A subscription with 120 regions usually points every node at the
-// same server with the same SNI / fingerprint / REALITY key — only the request
-// path differs — yet each node built its own transport, pinning TLS state, a
-// connection pool and buffers. On device that measured ~280KB of resident
-// memory per node, which is what pushed the iOS Network Extension over its
-// jetsam budget after a delay sweep.
-type xhttpTransportKey struct {
-	addr          string
-	serverName    string
-	clientFP      string
-	fp            string
-	realityPubKey string
-	realityShort  string
-	mode          string
-	tls           bool
-	skipVerify    bool
-	nameVerify    string
-	tfo           bool
-	mptcp         bool
-}
-
+// transport. A subscription with 120 regions usually points every node at
+// the same server with the same SNI / fingerprint / REALITY key — only the
+// request path differs — yet each node built its own transport, pinning TLS
+// state, a connection pool and buffers. On device that measured ~280KB of
+// resident memory per node, which is what pushed the iOS Network Extension
+// over its jetsam budget after a delay sweep.
+//
+// Sharing is enabled only where the memory budget demands it (iOS/Android
+// builds). On desktop every node keeps its own transport: one stalled or
+// server-reset HTTP/2 connection then costs one node a delay sample instead
+// of intermittently timing out the whole group.
 type xhttpSharedTransport struct {
 	key  xhttpTransportKey
 	rt   http.RoundTripper

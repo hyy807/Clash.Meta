@@ -45,16 +45,16 @@ type HeysocksOption struct {
 	// FakeNet is the vendor spelling (`fake-net: {tcp, udp}`); its tcp value is the
 	// same decoy header as fake-net-tcp.
 	FakeNet *HeysocksFakeNet `proxy:"fake-net,omitempty"`
-	UDP        bool   `proxy:"udp,omitempty"`
+	UDP     bool             `proxy:"udp,omitempty"`
 	// Network selects the carrier: "xhttp" rides the XStream frames on an HTTP/2
 	// request to xhttp-opts.path, anything else uses the raw TCP form.
 	Network string `proxy:"network,omitempty"`
 	// Servername is the TLS SNI the vendor sends (fake-net style, e.g. apple.com).
 	Servername string `proxy:"servername,omitempty"`
 	// Cipher and PaddingLen are accepted for schema parity with the vendor.
-	Cipher     string               `proxy:"cipher,omitempty"`
-	PaddingLen string               `proxy:"padding-len,omitempty"`
-	ALPN       []string             `proxy:"alpn,omitempty"`
+	Cipher     string                `proxy:"cipher,omitempty"`
+	PaddingLen string                `proxy:"padding-len,omitempty"`
+	ALPN       []string              `proxy:"alpn,omitempty"`
 	XHTTPOpts  *HeysocksXHTTPOptions `proxy:"xhttp-opts,omitempty"`
 	// SNI and ClientFingerprint mirror the vendor's TLS fields.
 	SNI               string `proxy:"sni,omitempty"`
