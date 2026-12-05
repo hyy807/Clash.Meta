@@ -26,7 +26,9 @@ import (
 	"github.com/metacubex/mihomo/constant/features"
 	P "github.com/metacubex/mihomo/constant/provider"
 	icontext "github.com/metacubex/mihomo/context"
+	"github.com/metacubex/mihomo/listener/mitm"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/rewrite"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 
 	"golang.org/x/exp/slices"
@@ -43,6 +45,7 @@ var (
 	udpQueues     []chan C.PacketAdapter
 	natTable      = nat.New()
 	rules         []C.Rule
+	mitmConfig    *C.MitmConfig
 	listeners     = make(map[string]C.InboundListener)
 	subRules      map[string][]C.Rule
 	proxies       = make(map[string]C.Proxy)
@@ -208,6 +211,12 @@ func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, rp map[strin
 	rules = newRules
 	ruleProviders = rp
 	subRules = newSubRule
+	configMux.Unlock()
+}
+
+func UpdateMitm(newMitm *C.MitmConfig) {
+	configMux.Lock()
+	mitmConfig = newMitm
 	configMux.Unlock()
 }
 
@@ -541,6 +550,21 @@ func handleTCPConn(connCtx C.ConnContext) {
 		return
 	}
 
+	cfg, mitmDecision := getMitmConfig(conn, metadata)
+	switch mitmDecision {
+	case mitmDecisionReject:
+		log.Debugln("[MITM] reject encrypted SNI traffic %s --> %s", metadata.SourceDetail(), metadata.RemoteAddress())
+		return
+	case mitmDecisionHandle:
+		opt, err := mitm.NewOption(rewrite.NewHandler(cfg.Rules))
+		if err != nil {
+			log.Warnln("[MITM] initialize failed: %s", err.Error())
+			return
+		}
+		mitm.HandleConn(conn, metadata, Tunnel, opt)
+		return
+	}
+
 	peekMutex := sync.Mutex{}
 	if !conn.Peeked() {
 		peekMutex.Lock()
@@ -623,6 +647,89 @@ func handleTCPConn(connCtx C.ConnContext) {
 	defer peekMutex.Unlock()
 	_ = conn.SetReadDeadline(time.Time{}) // reset
 	handleSocket(conn, remoteConn)
+}
+
+type mitmDecision int
+
+const (
+	mitmDecisionSkip mitmDecision = iota
+	mitmDecisionHandle
+	mitmDecisionReject
+)
+
+type mitmPrefilterResult struct {
+	host         string
+	encryptedSNI bool
+}
+
+func getMitmConfig(conn *N.BufferedConn, metadata *C.Metadata) (*C.MitmConfig, mitmDecision) {
+	if metadata.NetWork != C.TCP || metadata.Type == C.MITM || metadata.Type == C.INNER {
+		return nil, mitmDecisionSkip
+	}
+
+	configMux.RLock()
+	cfg := mitmConfig
+	configMux.RUnlock()
+	if cfg == nil || !cfg.ShouldHandle(metadata.DstPort) {
+		return nil, mitmDecisionSkip
+	}
+	if !cfg.HasDomainFilter() {
+		return cfg, mitmDecisionHandle
+	}
+
+	prefilter := sniffMitmPrefilterHost(conn)
+	if prefilter.encryptedSNI {
+		switch cfg.EncryptedSNIPolicy {
+		case C.MitmEncryptedSNIMitm:
+			return cfg, mitmDecisionHandle
+		case C.MitmEncryptedSNIReject:
+			return nil, mitmDecisionReject
+		default:
+			return nil, mitmDecisionSkip
+		}
+	}
+
+	if prefilter.host != "" {
+		if cfg.ShouldHandleDomain(prefilter.host) {
+			metadata.SniffHost = prefilter.host
+			return cfg, mitmDecisionHandle
+		}
+		return nil, mitmDecisionSkip
+	}
+
+	if cfg.ShouldHandleDomain(metadata.RuleHost()) {
+		return cfg, mitmDecisionHandle
+	}
+	return nil, mitmDecisionSkip
+}
+
+func sniffMitmPrefilterHost(conn *N.BufferedConn) mitmPrefilterResult {
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	defer conn.SetReadDeadline(time.Time{})
+	for want := 1; ; {
+		data, err := sniffer.PeekSniffData(conn, want)
+		if err != nil {
+			return mitmPrefilterResult{}
+		}
+		if data[0] == 0x16 {
+			var info *sniffer.TLSClientHelloInfo
+			info, err = sniffer.SniffTLSInfo(data)
+			if err == nil {
+				return mitmPrefilterResult{host: info.ServerName, encryptedSNI: info.EncryptedClientHello}
+			}
+		} else {
+			var host *string
+			host, err = sniffer.SniffHTTP(data)
+			if err == nil {
+				return mitmPrefilterResult{host: *host}
+			}
+		}
+		length, ok := sniffer.NeedMoreDataLength(err)
+		if !ok || length <= len(data) {
+			return mitmPrefilterResult{}
+		}
+		want = length
+	}
 }
 
 func logMetadataErr(metadata *C.Metadata, rule C.Rule, proxy C.ProxyAdapter, err error) {

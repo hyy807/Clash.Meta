@@ -22,6 +22,9 @@ const (
 	tlsRecordTypeHandshake      = 0x16
 	tlsHandshakeTypeClientHello = 0x01
 	tlsMaxPlaintext             = 1 << 14
+
+	extensionServerName           = 0x00
+	extensionEncryptedClientHello = 0xfe0d
 )
 
 type errNeedAtLeastData struct {
@@ -38,6 +41,11 @@ func (e *errNeedAtLeastData) Unwrap() error {
 }
 
 var _ sniffer.Sniffer = (*TLSSniffer)(nil)
+
+type TLSClientHelloInfo struct {
+	ServerName           string
+	EncryptedClientHello bool
+}
 
 type TLSSniffer struct {
 	*BaseSniffer
@@ -65,13 +73,173 @@ func (tls *TLSSniffer) SniffData(bytes []byte) (string, error) {
 	domain, err := SniffTLS(bytes)
 	if err == nil {
 		return *domain, nil
-	} else {
-		return "", err
 	}
+	return "", err
 }
 
 func IsValidTLSVersion(major, minor byte) bool {
 	return major == 3
+}
+
+func NeedMoreDataLength(err error) (int, bool) {
+	var e *errNeedAtLeastData
+	if errors.As(err, &e) {
+		return e.length, true
+	}
+	return 0, false
+}
+
+// ReadClientHelloInfo returns the SNI and ECH status from a ClientHello
+// prefix. Unlike a plain SNI reader it scans every extension, because an
+// ECH extension may follow server_name and must be seen by the MITM
+// prefilter.
+//
+// https://github.com/golang/go/blob/master/src/crypto/tls/handshake_messages.go#L300
+func ReadClientHelloInfo(data []byte) (*TLSClientHelloInfo, error) {
+	if len(data) == 0 {
+		return nil, &errNeedAtLeastData{length: 1, err: ErrNoClue}
+	}
+	if data[0] != tlsHandshakeTypeClientHello {
+		return nil, errNotClientHello
+	}
+	if len(data) < tlsHandshakeHeaderLen {
+		return nil, &errNeedAtLeastData{length: tlsHandshakeHeaderLen, err: ErrNoClue}
+	}
+
+	helloSize, err := clientHelloSize(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > helloSize {
+		data = data[:helloSize]
+	}
+	need := func(length int) error {
+		if length > helloSize {
+			return errNotClientHello
+		}
+		if len(data) < length {
+			return &errNeedAtLeastData{length: length, err: ErrNoClue}
+		}
+		return nil
+	}
+
+	offset := tlsHandshakeHeaderLen + 2 + 32 // legacy_version and random
+	if err := need(offset + 1); err != nil {
+		return nil, err
+	}
+	sessionIDLen := int(data[offset])
+	if sessionIDLen > 32 {
+		return nil, errNotClientHello
+	}
+	offset++
+	if err := need(offset + sessionIDLen); err != nil {
+		return nil, err
+	}
+	offset += sessionIDLen
+
+	// cipherSuiteLen is the number of bytes of cipher suite numbers. Since
+	// they are uint16s, the number must be even.
+	if err := need(offset + 2); err != nil {
+		return nil, err
+	}
+	cipherSuiteLen := int(data[offset])<<8 | int(data[offset+1])
+	if cipherSuiteLen%2 == 1 {
+		return nil, errNotClientHello
+	}
+	offset += 2
+	if err := need(offset + cipherSuiteLen); err != nil {
+		return nil, err
+	}
+	offset += cipherSuiteLen
+
+	if err := need(offset + 1); err != nil {
+		return nil, err
+	}
+	compressionMethodsLen := int(data[offset])
+	offset++
+	if err := need(offset + compressionMethodsLen); err != nil {
+		return nil, err
+	}
+	offset += compressionMethodsLen
+
+	if offset == helloSize {
+		return nil, errNotClientHello
+	}
+	if err := need(offset + 2); err != nil {
+		return nil, err
+	}
+
+	extensionsLength := int(data[offset])<<8 | int(data[offset+1])
+	offset += 2
+	extensionsEnd := offset + extensionsLength
+	if extensionsEnd != helloSize {
+		return nil, errNotClientHello
+	}
+
+	info := &TLSClientHelloInfo{}
+	for offset < extensionsEnd {
+		if err := need(offset + 4); err != nil {
+			return nil, err
+		}
+		extension := uint16(data[offset])<<8 | uint16(data[offset+1])
+		length := int(data[offset+2])<<8 | int(data[offset+3])
+		offset += 4
+		extensionEnd := offset + length
+		if extensionEnd > extensionsEnd {
+			return nil, errNotClientHello
+		}
+
+		switch extension {
+		case extensionServerName:
+			if length < 2 {
+				return nil, errNotClientHello
+			}
+			if err := need(offset + 2); err != nil {
+				return nil, err
+			}
+			namesLen := int(data[offset])<<8 | int(data[offset+1])
+			offset += 2
+			namesEnd := offset + namesLen
+			if namesEnd != extensionEnd {
+				return nil, errNotClientHello
+			}
+			for offset < namesEnd {
+				if err := need(offset + 3); err != nil {
+					return nil, err
+				}
+				nameType := data[offset]
+				nameLen := int(data[offset+1])<<8 | int(data[offset+2])
+				offset += 3
+				nameEnd := offset + nameLen
+				if nameEnd > namesEnd {
+					return nil, errNotClientHello
+				}
+				if err := need(nameEnd); err != nil {
+					return nil, err
+				}
+				if nameType == 0 && info.ServerName == "" {
+					serverName := string(data[offset:nameEnd])
+					// An SNI value may not include a trailing dot. See
+					// https://tools.ietf.org/html/rfc6066#section-3.
+					if strings.HasSuffix(serverName, ".") {
+						return nil, errNotClientHello
+					}
+					info.ServerName = serverName
+				}
+				offset = nameEnd
+			}
+		case extensionEncryptedClientHello:
+			info.EncryptedClientHello = true
+			offset = extensionEnd
+		default:
+			offset = extensionEnd
+		}
+	}
+
+	if info.ServerName != "" || info.EncryptedClientHello {
+		return info, nil
+	}
+	return nil, errNotTLS
 }
 
 // ReadClientHello returns the server name as soon as its complete field is
@@ -170,7 +338,7 @@ func ReadClientHello(data []byte) (*string, error) {
 			return nil, errNotClientHello
 		}
 
-		if extension == 0x00 { /* extensionServerName */
+		if extension == extensionServerName {
 			if length < 2 {
 				return nil, errNotClientHello
 			}
@@ -199,13 +367,11 @@ func ReadClientHello(data []byte) (*string, error) {
 				}
 				if nameType == 0 {
 					serverName := string(data[offset:nameEnd])
-					// An SNI value may not include a
-					// trailing dot. See
+					// An SNI value may not include a trailing dot. See
 					// https://tools.ietf.org/html/rfc6066#section-3.
 					if strings.HasSuffix(serverName, ".") {
 						return nil, errNotClientHello
 					}
-
 					return &serverName, nil
 				}
 				offset = nameEnd
@@ -236,6 +402,75 @@ func clientHelloSize(data []byte) (int, error) {
 
 	bodyLen := int(data[1])<<16 | int(data[2])<<8 | int(data[3])
 	return tlsHandshakeHeaderLen + bodyLen, nil
+}
+
+// SniffTLSInfo reassembles a ClientHello split across TLS records and
+// returns SNI / ECH metadata. It mirrors SniffTLS's wire-offset handling
+// for errNeedAtLeastData so callers can read exactly the missing bytes.
+func SniffTLSInfo(b []byte) (*TLSClientHelloInfo, error) {
+	var clientHello []byte
+	wireOffset := 0
+
+	for {
+		if len(b)-wireOffset < tlsRecordHeaderLen {
+			return nil, &errNeedAtLeastData{
+				length: wireOffset + tlsRecordHeaderLen,
+				err:    ErrNoClue,
+			}
+		}
+
+		header := b[wireOffset : wireOffset+tlsRecordHeaderLen]
+		if header[0] != tlsRecordTypeHandshake || !IsValidTLSVersion(header[1], header[2]) {
+			return nil, errNotTLS
+		}
+
+		recordLen := int(binary.BigEndian.Uint16(header[3:]))
+		// The initial ClientHello is plaintext, whose record payload is limited
+		// to 2^14 bytes by every TLS version supported here.
+		if recordLen > tlsMaxPlaintext {
+			return nil, errNotTLS
+		}
+		if recordLen == 0 {
+			return nil, errNotClientHello
+		}
+
+		payloadOffset := wireOffset + tlsRecordHeaderLen
+		recordEnd := payloadOffset + recordLen
+		payloadEnd := len(b)
+		if payloadEnd > recordEnd {
+			payloadEnd = recordEnd
+		}
+		if payloadEnd < payloadOffset {
+			payloadEnd = payloadOffset
+		}
+
+		payload := b[payloadOffset:payloadEnd:payloadEnd]
+		if wireOffset == 0 {
+			clientHello = payload
+		} else {
+			clientHello = append(clientHello, payload...)
+		}
+
+		info, err := ReadClientHelloInfo(clientHello)
+		if err == nil {
+			return info, nil
+		}
+		var need *errNeedAtLeastData
+		if !errors.As(err, &need) {
+			return nil, err
+		}
+
+		if payloadEnd < recordEnd {
+			// Translate the required ClientHello prefix length back to the wire
+			// offset, stopping at this record boundary when another header is next.
+			missing := need.length - len(clientHello)
+			if remaining := recordEnd - payloadEnd; missing > remaining {
+				missing = remaining
+			}
+			return nil, &errNeedAtLeastData{length: payloadEnd + missing, err: ErrNoClue}
+		}
+		wireOffset = recordEnd
+	}
 }
 
 func SniffTLS(b []byte) (*string, error) {

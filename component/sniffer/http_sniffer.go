@@ -365,3 +365,18 @@ func parseHost(h []byte) (string, error) {
 
 	return hs, nil
 }
+
+// SniffHTTP returns the Host / :authority value from an HTTP/1 or HTTP/2
+// client preface. It is a compatibility wrapper for the MITM prefilter,
+// which only needs the parsed host and not an instantiated sniffer.
+func SniffHTTP(b []byte) (*string, error) {
+	sniffer, err := NewHTTPSniffer(SnifferConfig{})
+	if err != nil {
+		return nil, err
+	}
+	host, err := sniffer.SniffData(b)
+	if err != nil {
+		return nil, err
+	}
+	return &host, nil
+}

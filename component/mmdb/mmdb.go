@@ -29,7 +29,8 @@ func LoadFromBytes(buffer []byte) {
 	ipOnce.Do(func() {
 		mmdb, err := maxminddb.FromBytes(buffer)
 		if err != nil {
-			log.Fatalln("Can't load mmdb: %s", err.Error())
+			log.Errorln("Can't load mmdb: %s", err.Error())
+			return
 		}
 		ipReader = IPReader{Reader: mmdb}
 		switch mmdb.Metadata.DatabaseType {
@@ -57,7 +58,12 @@ func IPInstance() IPReader {
 		log.Infoln("Load MMDB file: %s", mmdbPath)
 		mmdb, err := maxminddb.Open(mmdbPath)
 		if err != nil {
-			log.Fatalln("Can't load MMDB: %s", err.Error())
+			// Never exit the process here. In a Network Extension that is an
+			// instant os.Exit(1): the tunnel dies with no crash log, iOS just
+			// restarts it (new utun) and the user sees a disconnect with no
+			// error. Degrade instead: GEOIP rules simply stop matching.
+			log.Errorln("Can't load MMDB (%s): %s — GEOIP rules are disabled", mmdbPath, err.Error())
+			return
 		}
 		ipReader = IPReader{Reader: mmdb}
 		switch mmdb.Metadata.DatabaseType {
@@ -79,7 +85,8 @@ func ASNInstance() ASNReader {
 		log.Infoln("Load ASN file: %s", ASNPath)
 		asn, err := maxminddb.Open(ASNPath)
 		if err != nil {
-			log.Fatalln("Can't load ASN: %s", err.Error())
+			log.Errorln("Can't load ASN (%s): %s — ASN rules are disabled", ASNPath, err.Error())
+			return
 		}
 		asnReader = ASNReader{Reader: asn}
 	})

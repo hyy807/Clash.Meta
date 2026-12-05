@@ -34,6 +34,7 @@ import (
 	"github.com/metacubex/mihomo/listener"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/rewrite"
 	R "github.com/metacubex/mihomo/rules"
 	RB "github.com/metacubex/mihomo/rules/bundle"
 	RC "github.com/metacubex/mihomo/rules/common"
@@ -211,6 +212,7 @@ type Config struct {
 	Tunnels       []LC.Tunnel
 	Sniffer       *sniffer.Config
 	TLS           *TLS
+	Mitm          *C.MitmConfig
 }
 
 type RawCors struct {
@@ -401,6 +403,14 @@ type RawTLS struct {
 	CustomTrustCert []string `yaml:"custom-certifactes" json:"custom-certifactes"`
 }
 
+type RawMitm struct {
+	Enable             bool                     `yaml:"enable" json:"enable"`
+	Domain             []string                 `yaml:"domain" json:"domain"`
+	Ports              []uint16                 `yaml:"ports" json:"ports"`
+	EncryptedSNIPolicy C.MitmEncryptedSNIPolicy `yaml:"encrypted-sni-policy" json:"encrypted-sni-policy"`
+	Rules              []rewrite.RawMitmRule    `yaml:"rules" json:"rules"`
+}
+
 type RawConfig struct {
 	Port                          int                     `yaml:"port" json:"port"`
 	SocksPort                     int                     `yaml:"socks-port" json:"socks-port"`
@@ -467,6 +477,7 @@ type RawConfig struct {
 	GeoXUrl       RawGeoXUrl                `yaml:"geox-url" json:"geox-url"`
 	Sniffer       RawSniffer                `yaml:"sniffer" json:"sniffer"`
 	TLS           RawTLS                    `yaml:"tls" json:"tls"`
+	Mitm          RawMitm                   `yaml:"mitm" json:"mitm"`
 
 	ClashForAndroid RawClashForAndroid `yaml:"clash-for-android" json:"clash-for-android"`
 }
@@ -597,6 +608,12 @@ func DefaultRawConfig() *RawConfig {
 			ParsePureIp:     true,
 			OverrideDest:    true,
 		},
+		Mitm: RawMitm{
+			Enable: false,
+			Domain: []string{},
+			Ports:  []uint16{},
+			Rules:  []rewrite.RawMitmRule{},
+		},
 		ExternalUIURL: "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip",
 		ExternalControllerCors: RawCors{
 			AllowOrigins:        []string{"*"},
@@ -695,6 +712,12 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
 		return nil, err
 	}
 	config.RuleProviders = ruleProviders
+
+	mitmCfg, err := parseMitm(rawCfg.Mitm, ruleProviders)
+	if err != nil {
+		return nil, err
+	}
+	config.Mitm = mitmCfg
 
 	subRules, err := parseSubRules(rawCfg, proxies, ruleProviders)
 	if err != nil {
@@ -875,6 +898,35 @@ func parseTLS(cfg *RawConfig) (*TLS, error) {
 		EchKey:          cfg.TLS.EchKey,
 		CustomTrustCert: cfg.TLS.CustomTrustCert,
 	}, nil
+}
+
+func parseMitm(rawMitm RawMitm, ruleProviders map[string]P.RuleProvider) (*C.MitmConfig, error) {
+	rules, err := rewrite.ParseRewriteRules(rawMitm.Rules)
+	if err != nil {
+		return nil, err
+	}
+
+	domainMatchers, err := parseMitmDomain(rawMitm.Domain, ruleProviders)
+	if err != nil {
+		return nil, err
+	}
+
+	return &C.MitmConfig{
+		Enable:             rawMitm.Enable,
+		Domain:             rawMitm.Domain,
+		Ports:              rawMitm.Ports,
+		Rules:              rules,
+		DomainMatchers:     domainMatchers,
+		EncryptedSNIPolicy: rawMitm.EncryptedSNIPolicy,
+	}, nil
+}
+
+func parseMitmDomain(domains []string, ruleProviders map[string]P.RuleProvider) ([]C.DomainMatcher, error) {
+	domainMatchers, err := parseDomain(domains, nil, "mitm.domain", ruleProviders)
+	if err != nil {
+		return nil, fmt.Errorf("error in mitm.domain, error:%w", err)
+	}
+	return domainMatchers, nil
 }
 
 func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[string]P.ProxyProvider, err error) {

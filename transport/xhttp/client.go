@@ -2,23 +2,25 @@ package xhttp
 
 import (
 	"bytes"
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
 	"time"
+	"unicode/utf8"
 
 	"github.com/metacubex/mihomo/common/contextutils"
-	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/common/httputils"
+	"github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
 
 	"github.com/metacubex/http"
 	"github.com/metacubex/http/httptrace"
@@ -344,10 +346,18 @@ func (c *Client) getTransport() (uploadTransport http.RoundTripper, downloadTran
 	return
 }
 
+// x365AuthPath 返回设备鉴权 JSON 的路径。
+// 优先 X365_AUTH_FILE；iOS 等无法注入环境变量的环境回落到工作目录下的 x365-auth.json。
+func x365AuthPath() string {
+	if path := os.Getenv("X365_AUTH_FILE"); path != "" {
+		return path
+	}
+	return filepath.Join(constant.Path.HomeDir(), "x365-auth.json")
+}
 
 // applyX365Auth 从 X365_AUTH_FILE 读取客户端实时签名并注入请求头。
 func applyX365Auth(req *http.Request) {
-	path := os.Getenv("X365_AUTH_FILE")
+	path := x365AuthPath()
 	if path == "" {
 		return
 	}
@@ -472,11 +482,13 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
 			close(gotConn)
 			return
 		}
-		log.Debugln("[x365dbg] %s %s -> %s srv=%s ct=%s", req.Method, req.URL.String(), resp.Status, resp.Header.Get("Server"), resp.Header.Get("Content-Type"))
-	log.Debugln("[x365dbg] reqh=%v", req.Header)
+		// Summary only: the URL carries the x_padding query and the header map
+		// holds kilobytes per request. Logging either one on every probe
+		// allocates megabytes for nothing.
+		log.Debugln("[x365dbg] %s %s%s -> %s ct=%s hdrs=%d", req.Method, req.URL.Host, req.URL.Path, resp.Status, resp.Header.Get("Content-Type"), len(req.Header))
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
-			log.Debugln("[x365dbg] body=%q headers=%v", string(body), resp.Header)
+			log.Debugln("[x365dbg] body=%.120q", string(body))
 			_ = resp.Body.Close()
 			wrc.CloseWithError(fmt.Errorf("xhttp stream-one bad status: %s", resp.Status))
 			return
@@ -604,7 +616,7 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
 			close(gotConn)
 			return
 		}
-		log.Debugln("[x365dbg] DL %s %s -> %s", downloadReq.Method, downloadReq.URL.String(), resp.Status)
+		log.Debugln("[x365dbg] DL %s %s%s -> %s", downloadReq.Method, downloadReq.URL.Host, downloadReq.URL.Path, resp.Status)
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
 			wrc.CloseWithError(fmt.Errorf("xhttp stream-up download bad status: %s", resp.Status))
