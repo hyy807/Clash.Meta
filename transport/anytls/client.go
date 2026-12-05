@@ -11,6 +11,7 @@ import (
 	"github.com/metacubex/mihomo/common/buf"
 	"github.com/metacubex/mihomo/transport/anytls/padding"
 	"github.com/metacubex/mihomo/transport/anytls/session"
+	"github.com/metacubex/mihomo/transport/lightxtreme"
 	"github.com/metacubex/mihomo/transport/vmess"
 
 	M "github.com/metacubex/sing/common/metadata"
@@ -27,29 +28,34 @@ type ClientConfig struct {
 	Server                   M.Socksaddr
 	Dialer                   N.Dialer
 	TLSConfig                *vmess.TLSConfig
-	// RawConn skips the TLS handshake: the connection handed over by the dialer
-	// is already a stream inside a carrier that terminated TLS itself (the
-	// vendor's AnyTLS-over-XHTTP nodes).
-	RawConn bool
+	DialOut                  func(ctx context.Context) (net.Conn, error)
+	NoTLS                    bool
+	PrivateAuth              bool
+	PlatformMarker           int
 }
 
 type Client struct {
 	passwordSha256 []byte
 	tlsConfig      *vmess.TLSConfig
 	dialer         N.Dialer
+	dialOut        func(ctx context.Context) (net.Conn, error)
 	server         M.Socksaddr
-	rawConn        bool
 	sessionClient  *session.Client
 	padding        atomic.Pointer[padding.PaddingFactory]
 }
 
 func NewClient(ctx context.Context, config ClientConfig) *Client {
 	pw := sha256.Sum256([]byte(config.Password))
+	passwordBody := pw[:]
+	if config.PrivateAuth {
+		auth := lightxtreme.Auth(config.Password, uint8(config.PlatformMarker))
+		passwordBody = auth[:]
+	}
 	c := &Client{
-		passwordSha256: pw[:],
+		passwordSha256: passwordBody,
 		tlsConfig:      config.TLSConfig,
-		rawConn:        config.RawConn,
 		dialer:         config.Dialer,
+		dialOut:        config.DialOut,
 		server:         config.Server,
 	}
 	// Initialize the padding state of this client
@@ -72,6 +78,9 @@ func (c *Client) CreateProxy(ctx context.Context, destination M.Socksaddr) (net.
 }
 
 func (c *Client) createOutboundTLSConnection(ctx context.Context) (net.Conn, error) {
+	if c.dialOut != nil {
+		return c.dialOut(ctx)
+	}
 	conn, err := c.dialer.DialContext(ctx, N.NetworkTCP, c.server)
 	if err != nil {
 		return nil, err
@@ -90,22 +99,18 @@ func (c *Client) createOutboundTLSConnection(ctx context.Context) (net.Conn, err
 		b.WriteZeroN(paddingLen)
 	}
 
-	target := net.Conn(conn)
-	if !c.rawConn {
-		tlsConn, err := vmess.StreamTLSConn(ctx, conn, c.tlsConfig)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		target = tlsConn
-	}
-
-	_, err = b.WriteTo(target)
+	tlsConn, err := vmess.StreamTLSConn(ctx, conn, c.tlsConfig)
 	if err != nil {
-		target.Close()
+		conn.Close()
 		return nil, err
 	}
-	return target, nil
+
+	_, err = b.WriteTo(tlsConn)
+	if err != nil {
+		tlsConn.Close()
+		return nil, err
+	}
+	return tlsConn, nil
 }
 
 func (h *Client) Close() error {

@@ -12,28 +12,11 @@ import (
 	"github.com/metacubex/mihomo/component/proxydialer"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/transport/anytls"
-	"github.com/metacubex/mihomo/transport/lightxtreme"
 	"github.com/metacubex/mihomo/transport/vmess"
 
 	M "github.com/metacubex/sing/common/metadata"
-	SN "github.com/metacubex/sing/common/network"
 	"github.com/metacubex/sing/common/uot"
 )
-
-// privateAuthDialer wraps the sing dialer so every fresh connection gets the
-// LightXtreme AUTH block written in place of the first 32 bytes.
-type privateAuthDialer struct {
-	SN.Dialer
-	auth [32]byte
-}
-
-func (d *privateAuthDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
-	c, err := d.Dialer.DialContext(ctx, network, destination)
-	if err != nil {
-		return nil, err
-	}
-	return lightxtreme.WrapAuth(c, d.auth), nil
-}
 
 type AnyTLS struct {
 	*Base
@@ -193,25 +176,26 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
 
 	if option.Transport != nil {
 		// Vendor carrier nodes put AnyTLS frames inside an XHTTP stream; the
-		// carrier terminates TLS, so AnyTLS must not handshake again.
+		// carrier terminates TLS, so AnyTLS must not handshake again. The
+		// session's first block (password hash, or the LightXtreme AUTH block
+		// when private_auth is on) rides the carrier stream unchanged.
 		carrier, carrierErr := newXHTTPCarrier(outbound.dialer, addr, tlsConfig, option.Transport)
 		if carrierErr != nil {
 			return nil, carrierErr
 		}
-		tOption.Dialer = &carrierDialer{client: carrier}
-		tOption.RawConn = true
+		tOption.DialOut = func(ctx context.Context) (net.Conn, error) {
+			return carrier.Dial(ctx)
+		}
 	}
 	privateAuth := option.PrivateAuth || option.PrivateAuthVendor
 	platformMarker := option.PlatformMarker
 	if platformMarker == 0 {
 		platformMarker = option.PlatformMarkerVendor
 	}
-	if privateAuth {
-		// LightXtreme: the first 32 plaintext bytes are replaced by the private
-		// AUTH block; everything after that is stock AnyTLS framing. Wrapping
-		// last keeps the replacement inside the carrier stream when one is used.
-		tOption.Dialer = &privateAuthDialer{Dialer: tOption.Dialer, auth: lightxtreme.Auth(option.Password, platformMarker)}
-	}
+	// LightXtreme private auth replaces the 32-byte password hash of the
+	// AnyTLS session's first block with the vendor AUTH block (spec 3.8).
+	tOption.PrivateAuth = privateAuth
+	tOption.PlatformMarker = int(platformMarker)
 
 	client := anytls.NewClient(context.TODO(), tOption)
 	outbound.client = client
